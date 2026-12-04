@@ -13,6 +13,14 @@ profiles:
     fb_bytes: "0x0000001000000000"
     label: "64GB"
     geometry_rewrite: true
+  "8gb80":
+    stock_mib: 8192
+    unlocked_mib: 81920
+    cfg1: "0x02779000"
+    lmr: "0x0000020B"
+    fb_bytes: "0x0000001400000000"
+    label: "80GB (EXPERIMENTAL, requires NVreg_RegistryDwords=\"RmCmpUnlocker170hxForce80gb=1\")"
+    geometry_rewrite: false
   "10gb":
     stock_mib: 10240
     unlocked_mib: 40960

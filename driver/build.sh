@@ -72,6 +72,7 @@ PATCH_HASH="$(cat "${PATCH_FILES[@]}" | sha256sum | cut -d' ' -f1)"
 PROFILE="${CMPUNLOCKER_CARD_PROFILE:-8gb}"
 case "${PROFILE}" in
     8GB) PROFILE="8gb" ;;
+    8GB80) PROFILE="8gb80" ;;
     10GB) PROFILE="10gb" ;;
     MIXED) PROFILE="mixed" ;;
 esac
