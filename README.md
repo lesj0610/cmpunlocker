@@ -128,7 +128,7 @@ workload you can checksum, not anything you depend on).
     <td>Working ✓</td>
   </tr>
   <tr>
-    <td>PCIe Gen 2 speeds</td>
+    <td>PCIe Gen 2/3 speeds (Gen3 when the card's fuse allows it)</td>
     <td>Working ✓</td>
   </tr>
     <tr>
@@ -186,3 +186,14 @@ Having issues? Need help? Join our [Discord community](https://discord.gg/CdHSak
 ## Fork note: late-PMA clamp
 
 This fork keeps `memmgrSec2DebugLateExtendHighPmaRegion` registering the high reserved region with the PMA, with the unbacked top HBM sliver — the last ~150 MiB with no real memory behind it — clamped off (region limit capped at 62 GiB). Upstream now leaves that whole region reserved because it backs WPR2, which gives up the memory entirely. Registering it without the clamp is what makes filling VRAM to the very top (a large matmul, a full KV cache) crash with `Xid 31 ... FAULT_INFO_TYPE_REGION_VIOLATION` at a bogus address; with the clamp the bad sliver is dropped, leaving ~63.4 GiB of good, fully usable VRAM, and allocating past it returns a clean out-of-memory error instead of a hard fault. (Clamp originally by tlswotj, verified on 3× CMP 170HX.)
+
+## Fork note: PCIe Gen2/Gen3 fuse-gated retrain
+
+The CMP 170HX ships locked to Gen1 link speed. `pcie-gen2.patch` and `pcie-gen2-probe-retrain.patch` reprogram the PHY (`NV_XP_PL_LINK_CONFIG_0`, LTSSM target rate, upstream-bridge `LNKCTL2`/`LNKCTL`) and force a retrain after the driver is up.
+
+Unlike the 8GB→80GB memory-geometry unlock above, PCIe link speed on this card has a real, publicly-documented hardware ceiling: `OPT_DISABLE_GEN3_SPEED` at BAR0 offset `0x820250`. The retrain code reads that fuse bit, clamps against `LINK_CAP` (`0x88084`), and only ever requests a speed the PHY has told it is legal:
+
+- Fuse **clear** → target Gen3, falling back to Gen2 then Gen1 if the LTSSM doesn't actually train up (verified via `PCI_EXP_LNKSTA_CLS` after each attempt, not assumed).
+- Fuse **set** (the factory state on every 170HX) → Gen2 is the ceiling; Gen3 is never requested.
+
+This is the same *kind* of safety gate the 80GB memory profile above would need — "read a hardware signal, only act within what it allows" — and it's possible here because `OPT_DISABLE_GEN3_SPEED`'s address and meaning are known. The equivalent memory-geometry fuse (the FBPA row/bank/column width straps) has no such public definition, which is why the 80GB profile uses a software opt-in gate instead of a hardware-read one.
