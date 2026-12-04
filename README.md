@@ -76,6 +76,42 @@ sudo ./install.sh --profile=10gb   # 10GB card → 40GB unlock
 
 Then perform a reboot.
 
+### Experimental: 8GB → 80GB (`--profile=8gb80`)
+
+8GB cards (`10de:20c2`) share the same PCI device ID with the proven 64GB
+unlock, so there is no build-time or PCI-ID signal to tell an 80GB target
+apart from the regular one. `--profile=8gb80` builds the exact same module as
+`--profile=8gb` — CFG1/LMR (the real FBPA memory-density config) are left at
+the already-proven 64GB values, and only the *reported* FB size can grow to
+80GB, gated behind an explicit runtime opt-in:
+
+```bash
+sudo CMPUNLOCKER_CONFIRM_EXPERIMENTAL_80GB=1 ./install.sh --profile=8gb80
+```
+
+The installer refuses to run without that environment variable, and refuses
+`--profile=8gb80` outright on anything other than an 8GB-only inventory. Even
+after installing, the card still boots at 64GB by default — 80GB only
+activates if you *also* pass, at modprobe time:
+
+```
+NVreg_RegistryDwords="RmCmpUnlocker170hxForce80gb=1"
+```
+
+(e.g. via `options nvidia NVreg_RegistryDwords="RmCmpUnlocker170hxForce80gb=1"`
+in `/etc/modprobe.d/`, or as a `modprobe` argument).
+
+**This is unvalidated on real hardware.** Upstream never finished its own
+80GB attempt for this die (the `80` / `80-new` branches target the 10GB die
+and were abandoned mid-way, with no confirmed-working CFG1/LMR pair), and
+there is no public register definition for the FBPA row/bank/column fields
+that would let this be gated by a hardware fuse read the way the Gen2/Gen3
+and ECC unlocks are. If the memory controller cannot actually address past
+64GiB, accesses past that point will silently alias back into the real
+64GiB range instead of erroring — **data corruption, not a crash.** Use only
+if you can tolerate and detect that failure mode yourself (e.g. a scratch
+workload you can checksum, not anything you depend on).
+
 ## What Gets Unlocked
 
 <table>
