@@ -97,9 +97,11 @@ unlocks:
   pcie_retrain:
     patch: pcie-gen2-probe-retrain.patch
     registers:
-      link_config_0: { addr: "0x8c040" }
-      fuse_override: { addr: "0x8872c" }
-      pl_cya_0:      { addr: "0x8c2c0" }
+      link_config_0:         { addr: "0x8c040" }
+      fuse_override:         { addr: "0x8872c" }
+      pl_cya_0:              { addr: "0x8c2c0" }
+      opt_disable_gen3_speed: { addr: "0x820250" }
+      link_cap:              { addr: "0x88084" }
 
   bar1_resize:
     patch: bar1-resize-unlock.patch
