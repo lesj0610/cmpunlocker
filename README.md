@@ -245,7 +245,7 @@ the install is rerun successfully.
 
 The CMP 170HX ships locked to Gen1 link speed. `pcie-gen2.patch` and `pcie-gen2-probe-retrain.patch` reprogram the PHY (`NV_XP_PL_LINK_CONFIG_0`, LTSSM target rate, upstream-bridge `LNKCTL2`/`LNKCTL`) and force a retrain after the driver is up.
 
-Unlike the 8GB→80GB memory-geometry unlock above, PCIe link speed on this card has a real, publicly-documented hardware ceiling: `OPT_DISABLE_GEN3_SPEED` at BAR0 offset `0x820250`. The retrain code reads that fuse bit, clamps against `LINK_CAP` (`0x88084`), and only ever requests a speed the PHY has told it is legal:
+Unlike the 8GB→80GB memory-geometry unlock above, PCIe link speed on this card has a real, publicly-documented hardware ceiling: `OPT_DISABLE_GEN3_SPEED` at BAR0 offset `0x820250`. The retrain code reads that fuse bit and treats it as the only ceiling. For each target speed it first advertises that speed through `XVE_OVR` (`0x8872c`) and then raises the link rate; the advertised `LINK_CAP` speed (`0x88084`) is not used as a clamp, because `XVE_OVR` is what raises it:
 
 - Fuse **clear** → target Gen3, falling back to Gen2 then Gen1 if the LTSSM doesn't actually train up (verified via `PCI_EXP_LNKSTA_CLS` after each attempt, not assumed).
 - Fuse **set** (the factory state on every 170HX) → Gen2 is the ceiling; Gen3 is never requested.

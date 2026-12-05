@@ -11,7 +11,7 @@
  
  #include <sound/core.h>             /* HDA struct snd_card */
  
-@@ -1361,4 +1365,125 @@
+@@ -1361,4 +1365,134 @@
      nv_uvm_resume_P2P(pUuid);
  #endif
 +}
@@ -24,7 +24,7 @@
 +    struct pci_dev *upstream;
 +    void __iomem *bar0;
 +    u16 gpu_ctl2, upstream_ctl2, upstream_ctl, link_status = 0;
-+    u32 cya0, link_config, link_cap, gen3_fused, target, rate, reached = 0;
++    u32 cya0, link_config, link_cap, gen3_fused, target, rate, ovr, reached = 0;
 +    int ret, attempt;
 +
 +    if ((gpu == NULL) ||
@@ -59,24 +59,33 @@
 +
 +    cya0 = readl(bar0 + 0x8c2c0);
 +    writel(cya0 & ~((1U << 2) | (1U << 0)), bar0 + 0x8c2c0);
-+    writel(0x0000000AU, bar0 + 0x8872c);
-+    (void)readl(bar0 + 0x8872c);
-+    msleep(20);
-+
 +    link_cap = readl(bar0 + 0x88084) & 0xfU;
 +    target = gen3_fused ? 3U : 2U;
-+    if ((link_cap != 0U) && (target > link_cap))
-+        target = link_cap;
-+
++    /*
++     * OPT_DISABLE_GEN3_SPEED (read above) is the only real ceiling. The
++     * advertised LINK_CAP speed is raised by XVE_OVR inside the loop, so it
++     * must NOT clamp the target (upstream Gen3 note: "LINK_CAP is never the
++     * limiter"). Clamping to the as-read advertised value was pinning
++     * fuse-clear cards at Gen2 before the advertise even took effect.
++     */
 +    NV_DEV_PRINTF(NV_DBG_ERRORS, nv,
-+                  "CMP PCIe: DISABLE_GEN3_SPEED fuse %s, LINK_CAP max Gen%u, targeting Gen%u\n",
++                  "CMP PCIe: DISABLE_GEN3_SPEED fuse %s, LINK_CAP advertises Gen%u, targeting Gen%u\n",
 +                  gen3_fused ? "clear" : "SET (Gen2 is the ceiling)",
 +                  link_cap, target);
 +
 +    for (; target >= 1U; target--)
 +    {
++        /*
++         * Advertise first, then raise the rate (upstream ordering). XVE_OVR
++         * sets the advertised LINK_CAP speed: 0xA = Gen3, 0x2 = Gen2, 0x0 = Gen1.
++         */
++        ovr = (target >= 3U) ? 0x0000000AU
++                             : ((target == 2U) ? 0x00000002U : 0x00000000U);
 +        /* NV_XP_PL_LINK_CONFIG_0 MAX_LINK_RATE: 1 = 8000, 2 = 5000, 3 = 2500 */
 +        rate = (target >= 3U) ? 1U : ((target == 2U) ? 2U : 3U);
++        writel(ovr, bar0 + 0x8872c);
++        (void)readl(bar0 + 0x8872c);
++        msleep(20);
 +        link_config = readl(bar0 + 0x8c040);
 +        writel((link_config & ~0x000c0000U) | (rate << 18), bar0 + 0x8c040);
 +        (void)readl(bar0 + 0x8c040);
