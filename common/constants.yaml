@@ -17,10 +17,10 @@ profiles:
     stock_mib: 8192
     unlocked_mib: 81920
     cfg1: "0x02779000"
-    lmr: "0x0000020B"
+    lmr: "0x0000028B"
     fb_bytes: "0x0000001400000000"
-    label: "80GB (EXPERIMENTAL, requires NVreg_RegistryDwords=\"RmCmpUnlocker170hxForce80gb=1\")"
-    geometry_rewrite: false
+    label: "80GB"
+    geometry_rewrite: true
   "10gb":
     stock_mib: 10240
     unlocked_mib: 40960
@@ -28,6 +28,14 @@ profiles:
     lmr: "0x0000028A"
     fb_bytes: "0x0000000A00000000"
     label: "40GB"
+    geometry_rewrite: true
+  "lmrprobe":
+    stock_mib: 8192
+    unlocked_mib: 65536
+    cfg1: "0x02779000"
+    lmr: "0xFFFFFFFF"
+    fb_bytes: "0x0000001000000000"
+    label: "64GB (LMR writable-bit probe: CFG1/fb unchanged, LMR=all-1s for read-back mask)"
     geometry_rewrite: true
   "mixed":
     stock_mib: 8192
