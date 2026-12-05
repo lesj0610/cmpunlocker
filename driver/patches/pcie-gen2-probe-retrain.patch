@@ -38,7 +38,7 @@
 +                      "CMP PCIe: no upstream bridge; skipping link retrain\n");
 +        return;
 +    }
-+    bar0 = ioremap(pci_resource_start(gpu, 0), 0x90000);
++    bar0 = ioremap(pci_resource_start(gpu, 0), pci_resource_len(gpu, 0));
 +    if (bar0 == NULL)
 +    {
 +        NV_DEV_PRINTF(NV_DBG_ERRORS, nv,

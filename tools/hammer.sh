@@ -85,8 +85,8 @@ retrain_one() {
             return 1
         fi
 
-        setpci -s "${bridge}" CAP_EXP+30.w=0002:000f 2>/dev/null || true
-        setpci -s "${gpu}" CAP_EXP+30.w=0002:000f 2>/dev/null || true
+        setpci -s "${bridge}" CAP_EXP+30.w=000${TARGET_GEN}:000f 2>/dev/null || true
+        setpci -s "${gpu}" CAP_EXP+30.w=000${TARGET_GEN}:000f 2>/dev/null || true
 
         setpci -s "${bridge}" CAP_EXP+10.w=0020:0020 2>/dev/null || true
 
@@ -115,8 +115,8 @@ main() {
         echo "gen2-hammer must run as root" >&2
         exit 1
     fi
-    if [[ "${TARGET_GEN}" != "2" ]]; then
-        echo "Only Gen2 is supported by this safety-constrained helper" >&2
+    if [[ "${TARGET_GEN}" != "2" && "${TARGET_GEN}" != "3" ]]; then
+        echo "Only Gen2/Gen3 are supported by this helper" >&2
         exit 1
     fi
     if ! [[ "${MAX_ITERATIONS}" =~ ^[1-9][0-9]*$ ]]; then

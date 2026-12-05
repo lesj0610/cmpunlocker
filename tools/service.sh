@@ -64,10 +64,10 @@ install_service() {
     if [[ ! -f "${module}" ]]; then
         die "Patched cmpunlocker module not found: ${module}"
     fi
-    if ! grep -aFq 'CMP Gen2:' "${module}" 2>/dev/null; then
-        die "Installed module does not contain the Gen2 probe-retrain patch; refusing to arm a useless retrain service"
+    if ! grep -aFq 'CMP PCIe:' "${module}" 2>/dev/null; then
+        die "Installed module does not contain the PCIe link-retrain patch; refusing to arm a useless retrain service"
     fi
-    ok "Installed NVIDIA module contains the Gen2 probe-retrain patch"
+    ok "Installed NVIDIA module contains the PCIe link-retrain patch"
 
     install -m 0755 "${HAMMER_SOURCE}" "${HAMMER_TARGET}"
     install -m 0644 "${SERVICE_SOURCE}" "${SERVICE_TARGET}"
