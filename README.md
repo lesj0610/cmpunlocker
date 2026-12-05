@@ -78,39 +78,39 @@ Then perform a reboot.
 
 ### Experimental: 8GB → 80GB (`--profile=8gb80`)
 
-8GB cards (`10de:20c2`) share the same PCI device ID with the proven 64GB
-unlock, so there is no build-time or PCI-ID signal to tell an 80GB target
-apart from the regular one. `--profile=8gb80` builds the exact same module as
-`--profile=8gb` — CFG1/LMR (the real FBPA memory-density config) are left at
-the already-proven 64GB values, and only the *reported* FB size can grow to
-80GB, gated behind an explicit runtime opt-in:
+8GB cards (`10de:20c2`) share one PCI device ID with the regular 64GB unlock,
+so the installer cannot tell which target a card supports and never picks
+this profile on its own. Auto-detection always selects `8gb` (64GB); 80GB has
+to be requested explicitly:
 
 ```bash
 sudo CMPUNLOCKER_CONFIRM_EXPERIMENTAL_80GB=1 ./install.sh --profile=8gb80
 ```
 
 The installer refuses to run without that environment variable, and refuses
-`--profile=8gb80` outright on anything other than an 8GB-only inventory. Even
-after installing, the card still boots at 64GB by default — 80GB only
-activates if you *also* pass, at modprobe time:
+`--profile=8gb80` outright on anything other than an 8GB-only inventory.
 
-```
-NVreg_RegistryDwords="RmCmpUnlocker170hxForce80gb=1"
-```
+`--profile=8gb80` builds a different module from `--profile=8gb`: it writes
+the real 80GB geometry at GSP boot (CFG1 `0x02779000`, LMR `0x0000028B` =
+MAG 40 << SCALE 11 = 81920 MiB, FB size `0x1400000000`, the same CFG1/LMR pair
+as A100-80GB). After a reboot the card comes up at 81920 MiB with no extra
+module options.
 
-(e.g. via `options nvidia NVreg_RegistryDwords="RmCmpUnlocker170hxForce80gb=1"`
-in `/etc/modprobe.d/`, or as a `modprobe` argument).
+The `RmCmpUnlocker170hxForce80gb` registry dword from the first version of
+this profile is no longer needed. On an `8gb80` build it is a no-op; on a
+regular `8gb` build it only inflates the reported FB size while LMR stays at
+the 64GB value, so do not set it.
 
-**This is unvalidated on real hardware.** Upstream never finished its own
-80GB attempt for this die (the `80` / `80-new` branches target the 10GB die
-and were abandoned mid-way, with no confirmed-working CFG1/LMR pair), and
-there is no public register definition for the FBPA row/bank/column fields
-that would let this be gated by a hardware fuse read the way the Gen2/Gen3
-and ECC unlocks are. If the memory controller cannot actually address past
-64GiB, accesses past that point will silently alias back into the real
-64GiB range instead of erroring — **data corruption, not a crash.** Use only
-if you can tolerate and detect that failure mode yourself (e.g. a scratch
-workload you can checksum, not anything you depend on).
+**Hardware requirement.** This has been validated only on 8GB cards whose
+floorsweeping fuses were modified (outside this repo) so that all 10 FBPs
+are enabled. On the tested card `nvidia-smi` reports 81920 MiB, ECC stays
+enabled, and a 75 GiB unique-pattern write/readback test across the full
+span passes with zero mismatches (no aliasing). The installer does not check
+the FBP count. On an unmodified 8GB card use the default `8gb` profile: if
+the enabled FBPs cannot back 80GB, accesses past the real capacity can
+silently alias instead of erroring — **data corruption, not a crash.** After
+installing, verify with a full-span write/readback test before trusting the
+extra memory.
 
 ## What Gets Unlocked
 
@@ -124,7 +124,7 @@ workload you can checksum, not anything you depend on).
     <td>Working ✓</td>
   </tr>
   <tr>
-    <td>Memory geometry (64GB on 8GB cards, 40GB on 10GB cards)</td>
+    <td>Memory geometry (64GB on 8GB cards, 40GB on 10GB cards; 80GB on 10-FBP 8GB cards with <code>--profile=8gb80</code>, experimental)</td>
     <td>Working ✓</td>
   </tr>
   <tr>
@@ -250,4 +250,4 @@ Unlike the 8GB→80GB memory-geometry unlock above, PCIe link speed on this card
 - Fuse **clear** → target Gen3, falling back to Gen2 then Gen1 if the LTSSM doesn't actually train up (verified via `PCI_EXP_LNKSTA_CLS` after each attempt, not assumed).
 - Fuse **set** (the factory state on every 170HX) → Gen2 is the ceiling; Gen3 is never requested.
 
-This is the same *kind* of safety gate the 80GB memory profile above would need — "read a hardware signal, only act within what it allows" — and it's possible here because `OPT_DISABLE_GEN3_SPEED`'s address and meaning are known. The equivalent memory-geometry fuse (the FBPA row/bank/column width straps) has no such public definition, which is why the 80GB profile uses a software opt-in gate instead of a hardware-read one.
+The 80GB memory profile above has no equivalent check: the installer does not read the FBP floorsweeping fuses, so it relies on an explicit opt-in (`--profile=8gb80` plus `CMPUNLOCKER_CONFIRM_EXPERIMENTAL_80GB=1`) instead of a hardware read.

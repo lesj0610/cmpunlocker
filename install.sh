@@ -26,17 +26,14 @@ Usage: sudo ./install.sh [--profile=8gb|8gb80|10gb] [--no-iommu] [--no-gen2-serv
                         [--no-passthrough]
 
   --profile=8gb   Force 8GB metadata label (geometry is still chosen per PCI ID)
-  --profile=8gb80 EXPERIMENTAL, UNVALIDATED on real hardware. Only valid for a
-                  10de:20c2 (8GB card) inventory. The built module is byte-identical
-                  to --profile=8gb: the GPU still boots at 64GB. 80GB geometry only
-                  activates if you *also* pass, at modprobe time:
-                    NVreg_RegistryDwords="RmCmpUnlocker170hxForce80gb=1"
-                  CFG1/LMR (the real FBPA density config) are left at the proven
-                  64GB values -- only the reported FB size is extended, because no
-                  validated 80GB CFG1/LMR exists for this die (upstream's own 10GB
-                  80GB attempt was abandoned mid-way, unverified). If the memory
-                  controller cannot actually address past 64GiB, this risks silent
-                  address aliasing (data corruption), not a crash. Requires setting
+  --profile=8gb80 EXPERIMENTAL. Never auto-selected; only valid for a 10de:20c2
+                  (8GB card) inventory whose floorsweeping fuses were modified so
+                  that all 10 FBPs are enabled (the installer does not check this).
+                  Builds the real 80GB geometry (CFG1=0x02779000 LMR=0x0000028B,
+                  FB 0x1400000000), written at GSP boot; the card comes up at
+                  81920 MiB with no extra module options. On an unmodified card,
+                  accesses past the real capacity can silently alias (data
+                  corruption, not a crash) -- use --profile=8gb there. Requires
                   CMPUNLOCKER_CONFIRM_EXPERIMENTAL_80GB=1 in the environment.
   --profile=10gb  Force 10GB metadata label (geometry is still chosen per PCI ID)
   --no-iommu      Do not touch the kernel command line (leave IOMMU settings alone)
@@ -155,7 +152,7 @@ fi
 
 if [[ "${PROFILE_OVERRIDE}" == "8gb80" ]]; then
     [[ "${CARD_PROFILE}" == "8gb" ]] || die "--profile=8gb80 requires an 8GB-only inventory (10de:20c2); detected ${CARD_PROFILE}"
-    [[ "${CMPUNLOCKER_CONFIRM_EXPERIMENTAL_80GB:-}" == "1" ]] || die "--profile=8gb80 is EXPERIMENTAL and UNVALIDATED on real hardware. Re-run with CMPUNLOCKER_CONFIRM_EXPERIMENTAL_80GB=1 to acknowledge (see --help for details)."
+    [[ "${CMPUNLOCKER_CONFIRM_EXPERIMENTAL_80GB:-}" == "1" ]] || die "--profile=8gb80 is EXPERIMENTAL and needs an 8GB card with all 10 FBPs enabled. Re-run with CMPUNLOCKER_CONFIRM_EXPERIMENTAL_80GB=1 to acknowledge (see --help for details)."
     CARD_PROFILE="8gb80"
     ok "Profile forced via --profile=8gb80 (experimental acknowledgment confirmed)"
 elif [[ -n "${PROFILE_OVERRIDE}" && "${CARD_PROFILE}" != "mixed" ]]; then
@@ -172,9 +169,9 @@ case "${CARD_PROFILE}" in
         info "Unlock geometry: 64GB per card (CFG1=0x02779000 LMR=0x0000020B)"
         ;;
     8gb80)
-        warn "Unlock geometry: 64GB per card as built (CFG1=0x02779000 LMR=0x0000020B);"
-        warn "80GB is EXPERIMENTAL and only activates with NVreg_RegistryDwords=\"RmCmpUnlocker170hxForce80gb=1\" at modprobe time"
-        warn "UNVALIDATED on real hardware -- risk of silent address aliasing above 64GiB, not a crash"
+        warn "Unlock geometry: 80GB per card (CFG1=0x02779000 LMR=0x0000028B), EXPERIMENTAL"
+        warn "Requires all 10 FBPs enabled (not checked here); otherwise silent address aliasing past the real capacity, not a crash"
+        warn "Verify with a full-span write/readback test after reboot"
         ;;
     10gb)
         info "Unlock geometry: 40GB per card (CFG1=0x02669000 LMR=0x0000028A)"

@@ -451,15 +451,15 @@ diff -Naur a/src/nvidia/src/kernel/gpu/gsp/kernel_gsp.c b/src/nvidia/src/kernel/
 +                                    : 0x0000000A00000000ULL;
 +
 +            /*
-+             * EXPERIMENTAL opt-in: 8GB cards (0x20C2) share this PCI device ID with
-+             * the already-proven 64GB unlock, so there is no build-time or PCI-ID
-+             * signal to pick an 80GB target instead. Gate it behind an explicit
-+             * registry dword: CFG1/LMR (the real FBPA density config) stay at the
-+             * proven 64GB values, only the *reported* FB size grows. Upstream never
-+             * validated real 80GB CFG1/LMR for this die; if the memory controller
-+             * cannot actually address past 64GiB, accesses past that point will
-+             * alias back into the real 64GiB range instead of erroring -- silent
-+             * corruption, not a crash. Off unless armed with:
++             * Legacy reported-size override from the first 8gb80 version. The
++             * 8gb80 profile now rewrites the 8GB arm above at build time to
++             * 0x1400000000 together with the real 80GB LMR (0x28B), so this
++             * dword is a no-op there. On a regular 8gb build it would only grow
++             * the *reported* FB size while CFG1/LMR stay at the 64GB values:
++             * accesses past 64GiB can then alias back into the real 64GiB range
++             * instead of erroring -- silent corruption, not a crash. Do not set
++             * it; use --profile=8gb80 on a card with all 10 FBPs enabled. Armed
++             * only by:
 +             *   NVreg_RegistryDwords="RmCmpUnlocker170hxForce80gb=1"
 +             */
 +            if (devId == SEC2_POSTBL_TIMING_CMP_170HX_8GB_PCI_DEVICE_ID)
@@ -470,9 +470,9 @@ diff -Naur a/src/nvidia/src/kernel/gpu/gsp/kernel_gsp.c b/src/nvidia/src/kernel/
 +                {
 +                    targetFbBytes = 0x0000001400000000ULL;
 +                    NV_PRINTF(LEVEL_ERROR,
-+                              "SEC2_DEBUG: EXPERIMENTAL 80GB geometry armed via "
-+                              "RmCmpUnlocker170hxForce80gb=1 (UNVALIDATED on real hardware, "
-+                              "risk of address aliasing above 64GiB)\n");
++                              "SEC2_DEBUG: legacy RmCmpUnlocker170hxForce80gb=1 override "
++                              "(reported FB size only; no-op on 8gb80 builds, aliasing risk "
++                              "above 64GiB on 8gb builds)\n");
 +                }
 +            }
 +
