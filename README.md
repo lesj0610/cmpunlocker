@@ -51,7 +51,7 @@ Below are memory and performance results after applying the unlock:
 - Linux (x86-64)
 - Root access
 - NVIDIA CMP 170HX
-- **nvidia-open 610.xx.xx+ already installed** (libs + firmware)
+- **nvidia-open driver userspace installed, matching the version cmpunlocker builds** (`libnvidia-ml.so.<version>`, `nvidia-smi`, firmware under `/lib/firmware/nvidia/<version>`) — see `driver/DEFAULT_VERSION` for the default; the kernel module and this driver userspace must be the exact same version or the GPU will fail to attach after reboot. This is the **driver** version, not the CUDA toolkit version (`nvcc --version` / `libcudart.so.*`) — CUDA has its own, looser compatibility rules and is not what this check looks at
 - Kernel headers matching the running kernel (`linux-headers-$(uname -r)` / `kernel-devel`)
 - Secure Boot disabled (patched modules are unsigned)
 - Network access on first install (downloads matching stock `open-gpu-kernel-modules` sources)
@@ -186,6 +186,60 @@ Having issues? Need help? Join our [Discord community](https://discord.gg/CdHSak
 ## Fork note: late-PMA clamp
 
 This fork keeps `memmgrSec2DebugLateExtendHighPmaRegion` registering the high reserved region with the PMA, with the unbacked top HBM sliver — the last ~150 MiB with no real memory behind it — clamped off (region limit capped at 62 GiB). Upstream now leaves that whole region reserved because it backs WPR2, which gives up the memory entirely. Registering it without the clamp is what makes filling VRAM to the very top (a large matmul, a full KV cache) crash with `Xid 31 ... FAULT_INFO_TYPE_REGION_VIOLATION` at a bogus address; with the clamp the bad sliver is dropped, leaving ~63.4 GiB of good, fully usable VRAM, and allocating past it returns a clean out-of-memory error instead of a hard fault. (Clamp originally by tlswotj, verified on 3× CMP 170HX.)
+
+## Fork note: driver version selection and userspace version matching
+
+Patch-apply and successful compile against a given `open-gpu-kernel-modules`
+release does **not** imply the patched kernel module will actually boot (GSP
+Booter accepting the unlock payload) on real hardware. On 2026-10-25,
+`615.78.08` applied cleanly and compiled, but real-hardware testing found GSP
+Booter rejecting the payload (`status=0x1c`, 12/12 attempts) and GSP boot
+failing 4/4, with a kernel Oops during the failure cleanup path — hypothesized
+to be a different GSP booter ucode shipped in that release versus
+`610.43.02`/`615.71.09` (which share identical booter image/signature
+hashes).
+
+Because of this, `driver/VERSION` (the list of versions this fork's patches
+apply to) and `driver/DEFAULT_VERSION` (the version actually used when
+`CMPUNLOCKER_DRIVER_VERSION` is unset) are intentionally separate files.
+Adding a new version to the supported list does not change the default — a
+version is only promoted to default after real-hardware GSP boot is
+re-verified, not merely patch-apply + compile success.
+
+`driver/KNOWN_BOOT_FAILURES` lists versions that are in `driver/VERSION`
+(so the patches apply and compile) but are *known* to fail GSP Booter / GSP
+boot on real hardware (currently `615.78.08`). Both `build.sh` and
+`install.sh` refuse to build/install against a version listed there, even if
+it's explicitly requested via `CMPUNLOCKER_DRIVER_VERSION` or already
+installed as the system's userspace driver — unless
+`CMPUNLOCKER_ALLOW_KNOWN_BOOT_FAILURE=1` is explicitly set. This check runs
+*before* `install.sh` touches any existing DKMS modules.
+
+`build.sh` also detects the installed userspace **driver** version (preferring
+whatever `ldconfig`'s cache currently maps `libnvidia-ml.so.1` to -- a good
+signal of the active version, but not a hard guarantee, since the cache can
+be stale if `ldconfig` hasn't been re-run since the last library change, or
+bypassed at actual load time by `LD_LIBRARY_PATH` -- falling back to scanning
+`libnvidia-ml.so.<version>` files on disk and refusing to guess if more than
+one distinct version is found) and refuses to build a kernel module at a
+different version unless
+`CMPUNLOCKER_ALLOW_VERSION_MISMATCH=1` is explicitly set — NVIDIA requires
+the kernel module and driver userspace (`libnvidia-ml`, `nvidia-smi`; not the
+separately-versioned CUDA toolkit) to match exactly, and a mismatched module
+will build/install fine but fail to attach after reboot.
+
+`install.sh` runs this same `build.sh` preflight (`CMPUNLOCKER_CHECK_ONLY=1`)
+*before* removing any conflicting DKMS modules. The preflight only reaches
+static input checks — driver version support, kernel headers, required
+tools, `driver/KNOWN_BOOT_FAILURES`, the kernel-module/userspace version
+match, and parsing the profile's `cfg1`/`lmr`/`fb_bytes` constants — and exits
+before downloading, patch-applying, rewriting geometry, or compiling source,
+so it catches a bad/mismatched driver version or an unparseable profile
+before the previous working nvidia-open install is touched. This does not
+cover every failure mode — a download, patch-apply, geometry-rewrite,
+compile, or module-load failure in the real build step that runs *after*
+DKMS removal can still leave the system without a loaded nvidia driver until
+the install is rerun successfully.
 
 ## Fork note: PCIe Gen2/Gen3 fuse-gated retrain
 

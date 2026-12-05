@@ -3,8 +3,15 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 mapfile -t SUPPORTED_VERSIONS < <(grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' "${SCRIPT_DIR}/VERSION")
-DEFAULT_VERSION="${SUPPORTED_VERSIONS[0]:-}"
-VERSION="${CMPUNLOCKER_DRIVER_VERSION:-${DEFAULT_VERSION}}"
+if [[ -n "${CMPUNLOCKER_DRIVER_VERSION:-}" ]]; then
+    VERSION="${CMPUNLOCKER_DRIVER_VERSION}"
+else
+    # Only read DEFAULT_VERSION when no explicit override was given: under
+    # set -e, a missing/empty DEFAULT_VERSION file would otherwise abort the
+    # script here (silently, before die() even exists yet) regardless of
+    # whether CMPUNLOCKER_DRIVER_VERSION was set.
+    VERSION="$(grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' "${SCRIPT_DIR}/DEFAULT_VERSION" 2>/dev/null | head -1 || true)"
+fi
 PATCH_DIR="${SCRIPT_DIR}/patches"
 BUILD_ROOT="${CMPUNLOCKER_BUILD_DIR:-${SCRIPT_DIR}/.build}"
 SRC_NAME="open-gpu-kernel-modules-${VERSION}"
@@ -23,7 +30,7 @@ fi
 
 info() { echo -e "${CYAN}[INFO]${NC}  $*"; }
 ok()   { echo -e "${GREEN}[ OK ]${NC}  $*"; }
-warn() { echo -e "${YELLOW}[WARN]${NC}  $*"; }
+warn() { echo -e "${YELLOW}[WARN]${NC}  $*" >&2; }
 die()  { echo -e "${RED}[FAIL]${NC}  $*" >&2; exit 1; }
 
 version_supported() {
@@ -36,13 +43,81 @@ version_supported() {
 }
 
 [[ "${EUID}" -eq 0 ]] || die "Run as root: sudo ${SCRIPT_DIR}/build.sh"
-[[ -n "${VERSION}" ]] || die "No driver version set (driver/VERSION empty and CMPUNLOCKER_DRIVER_VERSION unset)"
+[[ -n "${VERSION}" ]] || die "No driver version set (driver/DEFAULT_VERSION empty/missing and CMPUNLOCKER_DRIVER_VERSION unset)"
 version_supported "${VERSION}" || die "Unsupported driver version '${VERSION}' (supported: ${SUPPORTED_VERSIONS[*]})"
+
+mapfile -t KNOWN_BOOT_FAILURES < <(grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' "${SCRIPT_DIR}/KNOWN_BOOT_FAILURES" 2>/dev/null || true)
+known_boot_failure() {
+    local v="$1" s
+    for s in "${KNOWN_BOOT_FAILURES[@]:-}"; do
+        [[ -n "${s}" && "${v}" == "${s}" ]] && return 0
+    done
+    return 1
+}
+if known_boot_failure "${VERSION}"; then
+    if [[ "${CMPUNLOCKER_ALLOW_KNOWN_BOOT_FAILURE:-0}" == "1" ]]; then
+        warn "${VERSION} is a known real-hardware GSP boot failure (see driver/KNOWN_BOOT_FAILURES); proceeding because CMPUNLOCKER_ALLOW_KNOWN_BOOT_FAILURE=1"
+    else
+        die "${VERSION} patch-applies and compiles, but real-hardware testing found it fails GSP Booter / GSP boot (see driver/KNOWN_BOOT_FAILURES for details). Refusing to build. Use CMPUNLOCKER_DRIVER_VERSION=<a version not in KNOWN_BOOT_FAILURES> instead, or set CMPUNLOCKER_ALLOW_KNOWN_BOOT_FAILURE=1 if you are intentionally re-testing this version."
+    fi
+fi
+
 [[ -d "${PATCH_DIR}" ]] || die "Missing patches directory: ${PATCH_DIR}"
 [[ -d "${KSRC}" ]] || die "Kernel headers not found at ${KSRC}. Install linux-headers-${KVER} (or kernel-devel)."
 command -v python3 &>/dev/null || die "python3 is required to apply the card memory profile"
 python3 -c "import yaml" 2>/dev/null || die "python3 PyYAML is required to read common/constants.yaml (apt install python3-yaml)"
 command -v sha256sum &>/dev/null || die "sha256sum is required"
+
+detect_userspace_version() {
+    local active version f
+    local -a candidates=()
+
+    # Prefer whatever ldconfig's cache currently maps libnvidia-ml.so.1 to --
+    # a good signal of the active userspace version even when stale
+    # libnvidia-ml.so.<version> files from a previous install are still
+    # present on disk. Not a hard guarantee: the cache can be stale if
+    # ldconfig hasn't been re-run since the last library change, or bypassed
+    # at actual load time by LD_LIBRARY_PATH.
+    if command -v ldconfig &>/dev/null; then
+        active="$(ldconfig -p 2>/dev/null | awk '$1 == "libnvidia-ml.so.1" {print $NF; exit}')"
+        if [[ -n "${active}" && -e "${active}" ]]; then
+            version="$(basename "$(readlink -f "${active}")" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+$' || true)"
+            if [[ -n "${version}" ]]; then
+                echo "${version}"
+                return 0
+            fi
+        fi
+    fi
+
+    for f in /usr/lib/x86_64-linux-gnu/libnvidia-ml.so.[0-9]*.[0-9]*.[0-9]* /usr/lib64/libnvidia-ml.so.[0-9]*.[0-9]*.[0-9]*; do
+        [[ -e "${f}" ]] && candidates+=("$(basename "${f}" | sed -E 's/^libnvidia-ml\.so\.//')")
+    done
+    (( ${#candidates[@]} == 0 )) && return 1
+
+    if (( $(printf '%s\n' "${candidates[@]}" | sort -u | wc -l) > 1 )); then
+        warn "Multiple distinct libnvidia-ml.so.<version> files found on disk (${candidates[*]}) and no ldconfig cache entry for libnvidia-ml.so.1; cannot tell which one is actually active."
+        return 1
+    fi
+
+    echo "${candidates[0]}"
+    return 0
+}
+
+USERSPACE_VERSION="$(detect_userspace_version || true)"
+if [[ -z "${USERSPACE_VERSION}" ]]; then
+    if [[ "${CMPUNLOCKER_ALLOW_VERSION_MISMATCH:-0}" == "1" ]]; then
+        warn "Could not detect installed userspace NVIDIA driver version (no unambiguous libnvidia-ml.so.* found via ldconfig or on disk); proceeding without a module/userspace version-match check because CMPUNLOCKER_ALLOW_VERSION_MISMATCH=1."
+    else
+        die "Could not detect installed userspace NVIDIA driver version (no unambiguous libnvidia-ml.so.* found via ldconfig or on disk), so the module/userspace version-match check cannot run. NVIDIA requires the kernel module and userspace (libnvidia-ml, nvidia-smi) to be the exact same version, or attach will fail after load/reboot. Install userspace ${VERSION} and re-run, or set CMPUNLOCKER_ALLOW_VERSION_MISMATCH=1 only if you have manually verified the installed userspace version matches ${VERSION}."
+    fi
+elif [[ "${USERSPACE_VERSION}" != "${VERSION}" ]]; then
+    if [[ "${CMPUNLOCKER_ALLOW_VERSION_MISMATCH:-0}" == "1" ]]; then
+        warn "Kernel module version (${VERSION}) != installed userspace version (${USERSPACE_VERSION}); proceeding because CMPUNLOCKER_ALLOW_VERSION_MISMATCH=1"
+    else
+        die "Kernel module version (${VERSION}) != installed userspace driver version (${USERSPACE_VERSION}). NVIDIA requires the kernel module and userspace (libnvidia-ml, nvidia-smi) to be the exact same version, or attach will fail after load/reboot. Fix one of: install userspace ${VERSION} to match, or set CMPUNLOCKER_DRIVER_VERSION=${USERSPACE_VERSION} to match the installed userspace, or (only if intentional) CMPUNLOCKER_ALLOW_VERSION_MISMATCH=1 to override."
+    fi
+fi
+
 info "Building against open-gpu-kernel-modules ${VERSION}"
 
 PATCH_ORDER=(
@@ -83,6 +158,11 @@ CONSTANTS_ENV="$(python3 "${SCRIPT_DIR}/../tools/read-constants.py" "${CONSTANTS
 eval "${CONSTANTS_ENV}"
 
 BUILD_STAMP="${VERSION}:${KVER}:${PROFILE}:${PATCH_HASH}:$(sha256sum "${SCRIPT_DIR}/build.sh" | cut -d' ' -f1)"
+
+if [[ "${CMPUNLOCKER_CHECK_ONLY:-0}" == "1" ]]; then
+    ok "Preflight checks passed for open-gpu-kernel-modules ${VERSION} (profile ${PROFILE}); skipping download/build (CMPUNLOCKER_CHECK_ONLY=1)."
+    exit 0
+fi
 
 mkdir -p "${BUILD_ROOT}"
 
@@ -130,6 +210,15 @@ else
 import pathlib, re, sys
 path, cfg1, lmr, fb, label = sys.argv[1:6]
 text = pathlib.Path(path).read_text()
+
+# What sec2-postbl-plm-ss-cfg.patch hardcodes for the 8GB branch. The
+# dual-device-ID runtime branch below is only equivalent to a build-time
+# rewrite when the requested profile's values match these exactly -- e.g.
+# the "lmrprobe" profile keeps cfg1/fb_bytes at the 8GB defaults but forces
+# a different lmr, so it must NOT take this skip path.
+PATCHED_8GB_CFG1 = 0x02779000
+PATCHED_8GB_LMR = 0x0000020B
+PATCHED_8GB_FB = 0x1000000000
 if (
     "SEC2_POSTBL_TIMING_CMP_170HX_8GB_PCI_DEVICE_ID" in text
     and "SEC2_POSTBL_TIMING_CMP_170HX_10GB_PCI_DEVICE_ID" in text
@@ -137,31 +226,33 @@ if (
     and "0x02669000U" in text
     and "0x0000001000000000ULL" in text
     and "0x0000000A00000000ULL" in text
+    and int(cfg1, 16) == PATCHED_8GB_CFG1
+    and int(lmr, 16) == PATCHED_8GB_LMR
+    and int(fb, 16) == PATCHED_8GB_FB
 ):
     print(f"runtime device-id geometry (profile metadata={label})")
     raise SystemExit(0)
 
-text2, n1 = re.subn(
-    r"(NvU32 cfg1Value = )0x[0-9A-Fa-f]+(U;)",
-    rf"\g<1>{cfg1}\g<2>",
+# cfg1Value/lmrValue are declared separately from the if/else branch that
+# assigns them (dual-geometry refactor); the 8GB-branch assignment is the
+# first "cfg1Value = 0x...U;" / "lmrValue = 0x...U;" pair in the file (the
+# else/10GB branch's assignment is left untouched).
+text2, n12 = re.subn(
+    r"(cfg1Value = )0x[0-9A-Fa-f]+(U;(?:[^\n]*\n)*?\s*lmrValue\s*=\s*)0x[0-9A-Fa-f]+(U;)",
+    rf"\g<1>{cfg1}\g<2>{lmr}\g<3>",
     text,
     count=1,
 )
-text2, n2 = re.subn(
-    r"(NvU32 lmrValue\s*=\s*)0x[0-9A-Fa-f]+(U;)",
-    rf"\g<1>{lmr}\g<2>",
-    text2,
-    count=1,
-)
+# targetFbBytes is a ternary on devId; only the 8GB (true) arm is rewritten.
 text2, n3 = re.subn(
-    r"(NvU64 targetFbBytes = )0x[0-9A-Fa-f]+ULL;\s*/\*[^*]*\*/",
-    rf"\g<1>{fb}ULL;  /* {label} */",
+    r"(targetFbBytes = \(devId == SEC2_POSTBL_TIMING_CMP_170HX_8GB_PCI_DEVICE_ID\)\s*\n\s*\? )0x[0-9A-Fa-f]+(ULL)",
+    rf"\g<1>{fb}\g<2>",
     text2,
     count=1,
 )
-if n1 != 1 or n2 != 1 or n3 != 1:
+if n12 != 1 or n3 != 1:
     raise SystemExit(
-        f"geometry rewrite failed (cfg1={n1} lmr={n2} fb={n3}); check kernel_gsp.c markers"
+        f"geometry rewrite failed (cfg1+lmr={n12} fb={n3}); check kernel_gsp.c markers"
     )
 pathlib.Path(path).write_text(text2)
 print(f"cfg1={cfg1} lmr={lmr} fb={fb} ({label})")

@@ -1,3 +1,14 @@
+# cmpunlocker supported open-gpu-kernel-modules versions.
+# Patch-apply + compile success does NOT imply real-hardware GSP boot success.
+# The default build version is NOT the first line anymore — see DEFAULT_VERSION.
+#
+# 615.78.08: patches apply cleanly and compile, but on-hardware testing
+# (2026-10-25) found GSP Booter rejects the payload (status 0x1c, 12/12
+# attempts) and GSP boot fails 4/4, with a kernel Oops during cleanup.
+# Hypothesis: this release ships a different GSP booter ucode than
+# 610.43.02/615.71.09 (which share identical booter image/signature hashes),
+# and the patch's hardcoded payload addressing does not match it.
+# Do not treat this version as safe until re-verified on real hardware.
 615.78.08
 615.71.09
 610.57.04

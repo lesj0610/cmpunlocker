@@ -1,0 +1,11 @@
+# Default open-gpu-kernel-modules version used when CMPUNLOCKER_DRIVER_VERSION
+# is not set. This is intentionally decoupled from the ordering in VERSION:
+# adding a new supported version there must not silently change this value.
+#
+# Pick the most recent version that has been verified to actually boot (GSP
+# Booter success) on real hardware with the cmpunlocker patch set, not simply
+# the newest entry in VERSION's list.
+#
+# 615.71.09: verified multiple times on real hardware (CMP 170HX, PLM opened,
+# BooterLoad status=0x0, capacity unlock confirmed). Current default.
+615.71.09

@@ -1,0 +1,16 @@
+# Versions listed in driver/VERSION that successfully patch-apply and
+# compile, but have been found on real hardware to fail GSP Booter / GSP
+# boot -- i.e. the build succeeds but the unlock does NOT actually work.
+#
+# build.sh and install.sh both refuse to build/install against a version
+# listed here unless CMPUNLOCKER_ALLOW_KNOWN_BOOT_FAILURE=1 is explicitly
+# set, because "patch-apply + compile success" has already been shown to
+# NOT imply "real-hardware GSP boot success" for these versions.
+#
+# 615.78.08: GSP Booter rejects the unlock payload (status=0x1c, 12/12
+# attempts) and GSP boot fails 4/4, with a kernel Oops during the failure
+# cleanup path. Tested on real hardware (CMP 170HX) on 2026-10-25.
+# Hypothesis: this release ships a different GSP booter ucode than
+# 610.43.02/615.71.09 (which share identical booter image/signature
+# hashes), and the patch's hardcoded payload addressing does not match it.
+615.78.08

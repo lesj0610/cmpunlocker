@@ -240,6 +240,16 @@ ok "NVIDIA driver ${detected} is supported"
 [[ -d "/lib/modules/$(uname -r)/build" ]] || die "Kernel headers missing for $(uname -r). Install linux-headers-$(uname -r) or kernel-devel."
 ok "Kernel headers present for $(uname -r)"
 
+info "Preflight: validating driver build before touching existing DKMS modules"
+chmod +x "${SCRIPT_DIR}/driver/build.sh"
+CMPUNLOCKER_DRIVER_VERSION="${detected}" \
+CMPUNLOCKER_CARD_PROFILE="${CARD_PROFILE}" \
+CMPUNLOCKER_GPU_INVENTORY="${CMPUNLOCKER_GPU_INVENTORY}" \
+CMPUNLOCKER_CHECK_ONLY=1 \
+    "${SCRIPT_DIR}/driver/build.sh" \
+    || die "Preflight check failed (see errors above); aborting before removing existing DKMS modules"
+ok "Preflight checks passed"
+
 info "Removing conflicting NVIDIA DKMS modules (not all systems have any)"
 for ver in "${SUPPORTED_VERSIONS[@]}"; do
     dkms remove nvidia/"${ver}" --all 2>/dev/null || true
@@ -248,10 +258,10 @@ depmod -a "$(uname -r)"
 ok "DKMS conflicting modules resolution complete"
 
 step "Building and installing patched modules"
-chmod +x "${SCRIPT_DIR}/driver/build.sh"
 CMPUNLOCKER_DRIVER_VERSION="${detected}" \
 CMPUNLOCKER_CARD_PROFILE="${CARD_PROFILE}" \
 CMPUNLOCKER_GPU_INVENTORY="${CMPUNLOCKER_GPU_INVENTORY}" \
+CMPUNLOCKER_CHECK_ONLY=0 \
     "${SCRIPT_DIR}/driver/build.sh"
 ok "Patched modules installed (profile ${CARD_PROFILE})"
 
