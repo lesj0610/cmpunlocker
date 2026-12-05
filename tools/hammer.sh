@@ -85,8 +85,8 @@ retrain_one() {
             return 1
         fi
 
-        setpci -s "${bridge}" CAP_EXP+30.w=000${TARGET_GEN}:000f 2>/dev/null || true
-        setpci -s "${gpu}" CAP_EXP+30.w=000${TARGET_GEN}:000f 2>/dev/null || true
+        setpci -s "${bridge}" CAP_EXP+30.w="000${TARGET_GEN}:000f" 2>/dev/null || true
+        setpci -s "${gpu}" CAP_EXP+30.w="000${TARGET_GEN}:000f" 2>/dev/null || true
 
         setpci -s "${bridge}" CAP_EXP+10.w=0020:0020 2>/dev/null || true
 
