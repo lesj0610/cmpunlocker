@@ -11,9 +11,106 @@
  
  #include <sound/core.h>             /* HDA struct snd_card */
  
-@@ -1361,4 +1365,134 @@
+@@ -1361,4 +1365,241 @@
      nv_uvm_resume_P2P(pUuid);
  #endif
++}
++
++/*
++ * Replay the A100 Gen4 PHY-init that the CMP 170HX VBIOS suppresses, so a Gen3
++ * retrain actually sticks instead of landing back on Gen2.  Register order is a
++ * port of the validated local Gen3/Gen4 bring-up (Flun/gpu-unlock gen4.c): the
++ * two upstream Root Ports on this bench cap the link at Gen3, so only Phase A
++ * (the Gen3 step that takes the LTSSM through Recovery, since nothing above Gen2
++ * can train from 5 GT/s) and Phase B (the suppressed PHY-init block) are needed.
++ * The Gen3 retrain itself is left to the existing config-space loop below.
++ * rate_code is LINK_CONFIG_0[19:18], reverse encoded: 1 = Gen3.
++ * All writes are BAR0 / PCIe config space, nothing is fused.
++ */
++static void
++nv_cmp170hx_gen3_phyinit(nv_state_t *nv, struct pci_dev *gpu,
++                         struct pci_dev *upstream, void __iomem *bar0)
++{
++    const u32 rate_code = 1U; /* Gen3, reverse encoded in LINK_CONFIG_0[19:18] */
++    u32 v, dlmgr, pos, lc3;
++    int i;
++
++    /* ---- Phase A: the Gen3 step; nothing above Gen2 trains from 5 GT/s ---- */
++    v = readl(bar0 + 0x8841c);
++    writel((v | ((1U << 11) | (1U << 13))) &
++           ~((1U << 12) | (1U << 14) | 0xc0000000U), bar0 + 0x8841c);
++    v = readl(bar0 + 0x8c2c0);
++    writel(v & ~((1U << 2) | (1U << 3)), bar0 + 0x8c2c0);
++    v = readl(bar0 + 0x880a8);
++    writel((v & ~0xfU) | 3U, bar0 + 0x880a8);
++    v = readl(bar0 + 0x8c1c0);
++    writel((v & ~0x000f0000U) | (3U << 16), bar0 + 0x8c1c0);
++    v = readl(bar0 + 0x88610);
++    writel(v | 0x1000U, bar0 + 0x88610);
++    v = readl(bar0 + 0x8c040);
++    writel((v & ~0x001c0000U) | (1U << 18) | 0x00400000U, bar0 + 0x8c040);
++
++    /* Take the LTSSM through Recovery so the new rate takes effect, then hand
++     * it back; DL_MGR and the LTSSM field are read back rather than trusted. */
++    dlmgr = readl(bar0 + 0x8b8c0);
++    writel(dlmgr | 4U, bar0 + 0x8b8c0);
++    v = 0xffffffffU;
++    for (i = 0; i < 200; i++)
++    {
++        v = readl(bar0 + 0x8c040);
++        if (((v & 0x1fU) == 0) || (v == 0xffffffffU))
++            break;
++        msleep(1);
++    }
++    if ((v != 0xffffffffU) && ((v & 0x1fU) == 0))
++    {
++        writel((v & ~0xfU) | 1U, bar0 + 0x8c040);
++        for (i = 0; i < 200; i++)
++        {
++            v = readl(bar0 + 0x8c040);
++            if (((v & 0x1fU) == 0) || (v == 0xffffffffU))
++                break;
++            msleep(1);
++        }
++    }
++    if (v != 0xffffffffU)
++        writel(dlmgr, bar0 + 0x8b8c0);
++    if ((v != 0xffffffffU) && ((v & 0x1fU) == 0))
++        writel(0x8U, bar0 + 0x8872c);
++
++    /* Request "Perform Equalization" on both ends of the link. */
++    pos = pci_find_ext_capability(gpu, PCI_EXT_CAP_ID_SECPCI);
++    if (pos != 0)
++    {
++        lc3 = 0;
++        pci_read_config_dword(gpu, pos + 4, &lc3);
++        pci_write_config_dword(gpu, pos + 4, lc3 | 0x2U);
++    }
++    pos = pci_find_ext_capability(upstream, PCI_EXT_CAP_ID_SECPCI);
++    if (pos != 0)
++    {
++        lc3 = 0;
++        pci_read_config_dword(upstream, pos + 4, &lc3);
++        pci_write_config_dword(upstream, pos + 4, lc3 | 0x2U);
++    }
++    msleep(50);
++
++    /* ---- Phase B: the PHY-init block the VBIOS skips, values as the A100
++     * DevInit leaves them. ---- */
++    writel(0x00000014U, bar0 + 0x88ce4);           /* XP_EQ_CONFIG_4 presets */
++    v = readl(bar0 + 0x88ce0);
++    writel((v & ~0x3fU) | 0x06U, bar0 + 0x88ce0);  /* XP_EQ_CONFIG_0 presets */
++    writel(0x060711b2U, bar0 + 0x8c2c0);           /* CYA_0, A100 value */
++    writel(0x00040036U, bar0 + 0x8c1c0);           /* PL link rate */
++    v = readl(bar0 + 0x8c040);
++    writel((v & ~0x000c0000U) | (rate_code << 18), bar0 + 0x8c040);
++    writel(0x00001001U, bar0 + 0x88610);
++    msleep(100);
++
++    NV_DEV_PRINTF(NV_DBG_ERRORS, nv,
++                  "CMP PCIe: Gen3 PHY-init replayed LC0=0x%08x CYA=0x%08x PL=0x%08x\n",
++                  readl(bar0 + 0x8c040), readl(bar0 + 0x8c2c0),
++                  readl(bar0 + 0x8c1c0));
 +}
 +
 +static void
@@ -72,6 +169,16 @@
 +                  "CMP PCIe: DISABLE_GEN3_SPEED fuse %s, LINK_CAP advertises Gen%u, targeting Gen%u\n",
 +                  gen3_fused ? "clear" : "SET (Gen2 is the ceiling)",
 +                  link_cap, target);
++
++    /*
++     * The CMP 170HX VBIOS suppresses the A100 Gen4 PHY-init block, so a bare
++     * rate-field write plus retrain leaves the PHY uninitialised and the link
++     * falls back to Gen2. When the fuses allow Gen3, prime the PHY once here so
++     * the Gen3 retrain below actually holds. If Gen3 does not take, the loop
++     * falls back to Gen2 exactly as before.
++     */
++    if (target >= 3U)
++        nv_cmp170hx_gen3_phyinit(nv, gpu, upstream, bar0);
 +
 +    for (; target >= 1U; target--)
 +    {

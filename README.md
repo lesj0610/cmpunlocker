@@ -243,11 +243,39 @@ the install is rerun successfully.
 
 ## Fork note: PCIe Gen2/Gen3 fuse-gated retrain
 
-The CMP 170HX ships locked to Gen1 link speed. `pcie-gen2.patch` and `pcie-gen2-probe-retrain.patch` reprogram the PHY (`NV_XP_PL_LINK_CONFIG_0`, LTSSM target rate, upstream-bridge `LNKCTL2`/`LNKCTL`) and force a retrain after the driver is up.
+The CMP 170HX ships locked to Gen1 link speed. `pcie-gen2.patch` and `pcie-gen2-probe-retrain.patch` reprogram the PHY (`NV_XP_PL_LINK_CONFIG_0`, LTSSM target rate, upstream-bridge `LNKCTL2`/`LNKCTL`) and force a retrain after the driver is up. On a fuse-clear card the retrain additionally replays the VBIOS-suppressed Gen3 PHY-init (see *Gen3 PHY-init replay* below) so the Gen3 target actually holds instead of falling back to Gen2.
 
 Unlike the 8GB→80GB memory-geometry unlock above, PCIe link speed on this card has a real, publicly-documented hardware ceiling: `OPT_DISABLE_GEN3_SPEED` at BAR0 offset `0x820250`. The retrain code reads that fuse bit and treats it as the only ceiling. For each target speed it first advertises that speed through `XVE_OVR` (`0x8872c`) and then raises the link rate; the advertised `LINK_CAP` speed (`0x88084`) is not used as a clamp, because `XVE_OVR` is what raises it:
 
 - Fuse **clear** → target Gen3, falling back to Gen2 then Gen1 if the LTSSM doesn't actually train up (verified via `PCI_EXP_LNKSTA_CLS` after each attempt, not assumed).
 - Fuse **set** (the factory state on every 170HX) → Gen2 is the ceiling; Gen3 is never requested.
+
+### Gen3 PHY-init replay (why advertise + retrain alone lands back on Gen2)
+
+The CMP 170HX VBIOS suppresses the A100 DevInit Gen4 PHY-init block, so writing the
+`LINK_CONFIG_0` rate field and asking for a retrain leaves the PHY uninitialised and the
+link settles back at Gen2 — the "Gen3 retrain did not take" case. When the fuse allows
+Gen3, `nv_cmp170hx_gen3_phyinit()` now primes the PHY once before the retrain loop:
+
+- **Phase A — the Gen3 step.** Program `0x8841c` / `0x8c2c0` / `0x880a8` / `0x8c1c0` /
+  `0x88610` / `0x8c040`, then drive the LTSSM through Recovery via `DL_MGR` (`0x8b8c0`),
+  reading the LTSSM field back rather than trusting it. Nothing above Gen2 can train
+  straight from 5 GT/s, so this intermediate step is required. "Perform Equalization" is
+  then requested on both ends through the Secondary PCIe Extended Capability.
+- **Phase B — the suppressed PHY-init.** Replay the block the VBIOS skips: EQ presets
+  (`0x88ce4` / `0x88ce0`), `CYA_0` = `0x060711b2`, PL link rate = `0x00040036`, the
+  `LINK_CONFIG_0[19:18]` rate field, and `0x88610` = `0x00001001`.
+
+The Gen3 retrain itself is still the existing config-space `LNKCTL2` + Retrain-Link loop,
+which falls back to Gen2 unchanged if Gen3 does not hold. The register order is a port of
+the validated Gen3/Gen4 bring-up in [`Flun/gpu-unlock`](https://github.com/Flun/gpu-unlock)
+`kernel/gpu_unlock/gen4.c`; Gen4 (`16 GT/s`) and its AMD-root-port step-up are omitted
+because the Intel Xeon E5 v4 root ports used here cap the link at Gen3 (`8 GT/s`), so Gen3
+is the realistic ceiling even on a card whose fuses report Gen4 in `LNKCAP2`. Encoding
+gotcha: `LINK_CONFIG_0[19:18]` is reverse encoded (0=Gen4 … 3=Gen1) while `LNKCTL2` target
+speed and `PL_LINK_RATE[19:16]` are forward encoded (1=Gen1 … 4=Gen4).
+
+Everything here is BAR0 / PCIe config-space at driver post-init; no fuse is burned, so Gen3
+needs no re-glitch on a card already unlocked for it.
 
 The 80GB memory profile above has no equivalent check: the installer does not read the FBP floorsweeping fuses, so it relies on an explicit opt-in (`--profile=8gb80` plus `CMPUNLOCKER_CONFIRM_EXPERIMENTAL_80GB=1`) instead of a hardware read.
